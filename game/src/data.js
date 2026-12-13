@@ -2,8 +2,8 @@
 // All names, colours and numbers here are original to this game.
 
 export const W = 1280;
-export const H = 480;
-export const WATER_Y = 302;          // surface line of the lake
+export const H = 720;
+export const WATER_Y = 452;          // surface line of the lake
 export const PIER_END = 352;         // right edge of the wooden pier
 export const ROD_TIP = { x: 318, y: 168 };
 
@@ -30,6 +30,8 @@ export const SPECIES = [
   { id: 'eel',      name: 'Moonfin Eel',      rarity: 2, weight: 5,  kg: [0.8, 4.0],   coins: 55,  strength: 1.15, body: '#3e5f7a', belly: '#b9d2e2', fin: '#27435a', pattern: 'glow',    blurb: 'It surfaces only when the moon is listening.' },
   { id: 'catfish',  name: 'Lantern Catfish',  rarity: 3, weight: 3,  kg: [2.5, 9.0],   coins: 95,  strength: 1.35, body: '#4c4a68', belly: '#c9c4de', fin: '#33314c', pattern: 'glow',    blurb: 'Carries its own small harbour light.' },
   { id: 'sturgeon', name: 'Starback Sturgeon', rarity: 3, weight: 1.8, kg: [4, 14],    coins: 160, strength: 1.55, body: '#33566b', belly: '#cfe0e8', fin: '#1f3a4a', pattern: 'stars',   blurb: 'A slow constellation with whiskers.' },
+  { id: 'pike',     name: 'Amber Pike',       rarity: 2, weight: 4.2, kg: [1.8, 7.5],  coins: 68,  strength: 1.28, body: '#c98a2e', belly: '#f7e3b0', fin: '#8f5c14', pattern: 'stripes', blurb: 'It strikes like a dropped lantern.' },
+  { id: 'gar',      name: 'Cloud Gar',        rarity: 3, weight: 2.1, kg: [3.0, 11.0], coins: 135, strength: 1.45, body: '#8fa8b8', belly: '#eef4f2', fin: '#5d7a8c', pattern: 'spots',   blurb: 'A grey cloud that decided to hunt.' },
   { id: 'leviathan', name: 'The Gilded Leviathan', rarity: 4, weight: 0.45, kg: [9, 22], coins: 420, strength: 1.9, body: '#d4a017', belly: '#fff3c4', fin: '#9c7208', pattern: 'stars',   blurb: 'Every ledger has one page it cannot close.' },
 ];
 
@@ -51,14 +53,18 @@ export const UPGRADES = [
 
 export const DAY_SECONDS = 300; // one in-game day, dawn to dusk, in real seconds
 
-export function pickSpecies(rng, lureTier, depth) {
+export function pickSpecies(rng, lureTier, depth, bonus = {}) {
   // depth 0..1 (how far the cast landed); deeper water and better lures shift weight to rarities.
+  // bonus carries spot / bait / weather multipliers: { rare, epic, ids: { speciesId: mult } }.
   let total = 0;
   const weights = SPECIES.map((s) => {
     let w = s.weight;
     if (s.rarity >= 2) w *= 1 + lureTier * 0.9 + depth * 1.6;
     if (s.rarity === 4) w *= 0.35 + depth * 1.4 + lureTier * 0.5;
     if (s.rarity === 0) w *= 1.15 - depth * 0.45;
+    if (s.rarity >= 2 && bonus.rare) w *= bonus.rare;
+    if (s.rarity >= 3 && bonus.epic) w *= bonus.epic;
+    if (bonus.ids && bonus.ids[s.id]) w *= bonus.ids[s.id];
     total += w;
     return w;
   });

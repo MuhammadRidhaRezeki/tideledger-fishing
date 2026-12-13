@@ -9,13 +9,17 @@ Built for the [make.fun fishing game bounty](https://make.fun/bounty/best-fishin
 A complete fishing game in plain canvas and WebAudio. No libraries, no assets, no network:
 every pixel is drawn with paths and every sound is synthesised.
 
-You fish from a wooden pier from dawn to dusk. Aim with the mouse, hold to charge the cast,
-watch the bobber, strike when it dips, then work the reel — hold to wind in, ease off when
-the fish surges or the line snaps, and don't let it go slack. Ten original species live in
-the lake, from the Pebble Minnow to The Gilded Leviathan; deeper casts and better lures draw
-rarer fish. Every catch is written into your ledger with its weight and best-of record. Sell
-the creel at the market, buy a better rod, line, lure and creel, and close the day's ledger
-at dusk — then sleep and fish the next day. Progress saves in the browser.
+You fish from a wooden pier from dawn to dusk, under snow-capped peaks, with the pier cat
+supervising. Aim with the mouse, hold to charge the cast, watch the bobber, strike the
+instant it dips (a perfect strike pays +15%), then work the reel — hold to wind in, ease
+off when the fish surges or the line snaps, steer A/D against its sideways runs, and don't
+let it go slack. Three spots (Reed Shallows, Lantern Deep, Misty Cove), three baits (Garden
+Worm, Shrimp Skewer, Firefly Jar), daily weather and a daily quest all change what bites.
+Twelve original species live in the lake, from the Pebble Minnow to The Gilded Leviathan;
+catch streaks multiply what a fish is worth. Every catch is written into your ledger with
+its weight and best-of record. Sell the creel at the market, buy a better rod, line, lure
+and creel, and close the day's ledger at dusk — then sleep and fish the next day.
+Progress saves in the browser.
 
 ## Play
 
@@ -26,14 +30,14 @@ node serve.ts        # http://localhost:8080
 ```
 
 - **Mouse** aims, **hold Space / mouse** charges the cast, release to cast
-- **Space / click** the instant the bobber strikes (`!`) to hook
-- **Hold** to reel, **release** during a surge; watch the tension bar
+- **Space / click** the instant the bobber strikes (`!`) to hook — fast is perfect
+- **Hold** to reel, **release** during a surge, **A/D** steer against the fish's runs
+- **1/2/3** change fishing spot, **Q** cycles bait (or click the tabs/chips)
 - **L** opens the ledger & gear shop (keys 1–4 buy, S sells), **M** mutes
-- Arrow keys / A,D nudge the aim
 
 ## Layout
 
-- `game/` — the static game (`index.html`, `style.css`, `src/` ES modules)
+- `game/` — the static game (`index.html`, `style.css`, `src/` ES modules: `data.js` species & gear, `world.js` spots/baits/weather/quests, `art.js` all drawing, `audio.js` synthesised sound, `main.js` game flow)
 - `main.ts` — hand-in program: copies `game/` + `screenshots/` to `/output` and writes `dossier.json`
 - `vendor/makefun-game.ts` — the competition kit's dossier library, unchanged
 - `screenshots/` — real renders of the game (staged via `?shot=cast|hook|catch|shop`)

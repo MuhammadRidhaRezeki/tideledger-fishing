@@ -4,7 +4,8 @@
 // written into the ledger; sell the creel and buy better gear before dusk closes the day.
 
 import { W, H, WATER_Y, SPECIES, RARITY, UPGRADES, DAY_SECONDS, makeRng, pickSpecies, rollCatch } from './data.js';
-import { drawSky, drawWater, drawPier, drawFish, drawShadowFish, panel, roundRect, text, coinIcon, rodTip } from './art.js';
+import { SPOTS, BAITS, weatherForDay, questForDay, catchBonus } from './world.js';
+import { drawSky, drawWater, drawPier, drawFish, drawShadowFish, drawBaitIcon, panel, roundRect, text, coinIcon, rodTip } from './art.js';
 import { sfx, setSound, soundOn, startAmbient } from './audio.js';
 
 const canvas = document.getElementById('game');
@@ -18,7 +19,7 @@ const rng = makeRng(SHOT ? 424242 : (Date.now() % 2147483647));
 // ---------- persistent progress ----------
 const SAVE_KEY = 'tideledger-save-v1';
 function freshSave() {
-  return { day: 1, coins: 25, gear: { rod: 0, line: 0, lure: 0, creel: 0 }, log: {}, bestDay: 0, totalCaught: 0 };
+  return { day: 1, coins: 25, gear: { rod: 0, line: 0, lure: 0, creel: 0 }, log: {}, bestDay: 0, totalCaught: 0, spot: 0, bait: 0, bestStreak: 0, questsDone: 0 };
 }
 function loadSave() {
   if (SHOT) return freshSave();
@@ -58,6 +59,13 @@ const G = {
   shopFrom: 'aim',
   newSpecies: false,
   shake: 0,
+  spotIdx: 0, baitIdx: 0,           // where and with what (world.js)
+  weather: null, quest: null,       // today's sky and today's goal
+  questProgress: 0, questDone: false, questSpots: {},
+  streak: 0, perfectHook: false,    // catch streak multiplies value; perfect strike feeds it
+  runDir: 1, runT: 0, steer: 0,     // the hooked fish runs left/right; counter-steer with A/D
+  keys: {},                          // held steering keys
+  leaps: [], leapT: 2.5,             // ambient fish leaping clear of the water
 };
 
 const TENSION_CAP = [100, 115, 135, 160];
@@ -70,13 +78,22 @@ function creelValue() {
   return Math.round(base * CREEL_BONUS[save.gear.creel]);
 }
 
-for (let i = 0; i < 7; i++) {
+for (let i = 0; i < 9; i++) {
   G.shadows.push({
-    x: 430 + rng() * 760, y: WATER_Y + 34 + rng() * 110,
-    len: 34 + rng() * 60, dir: rng() < 0.5 ? -1 : 1,
+    x: 430 + rng() * 760, y: WATER_Y + 40 + rng() * 180,
+    len: 38 + rng() * 72, dir: rng() < 0.5 ? -1 : 1,
     speed: 12 + rng() * 26, ph: rng() * 6.28,
+    species: SPECIES[Math.floor(rng() * 8)],
   });
 }
+
+G.spotIdx = Math.min(2, save.spot || 0);
+G.baitIdx = Math.min(2, save.bait || 0);
+G.weather = weatherForDay(save.day);
+G.quest = questForDay(save.day);
+const spot = () => SPOTS[G.spotIdx];
+const bait = () => BAITS[G.baitIdx];
+const bonus = () => catchBonus(spot(), bait(), G.weather);
 
 // ---------- particles & ripples ----------
 function splash(x, y, n = 26, spread = 130) {
@@ -98,8 +115,44 @@ function sparkle(x, y, n = 22) {
 function startDay() {
   G.dayT = 0.04;
   G.dayCaught = 0; G.dayEarned = 0; G.dayBest = null;
+  G.weather = weatherForDay(save.day);
+  G.quest = questForDay(save.day);
+  G.questProgress = 0; G.questDone = false; G.questSpots = {};
+  G.streak = 0;
   G.mode = 'aim';
-  say(`Day ${save.day} — the lake is waking up. Cast when ready.`, 3.4);
+  say(`Day ${save.day} · ${G.weather.name} — ${G.weather.blurb}. Quest: ${G.quest.name} (+${G.quest.reward}c)`, 4.2);
+}
+
+function questAdvance(amount) {
+  if (G.questDone || !G.quest) return;
+  G.questProgress = Math.min(G.quest.goal, G.questProgress + amount);
+  if (G.questProgress >= G.quest.goal) {
+    G.questDone = true;
+    save.coins += G.quest.reward;
+    save.questsDone++;
+    persist();
+    sparkle(640, 130, 36);
+    sfx.coin();
+    say(`Quest complete: ${G.quest.name} — +${G.quest.reward} coins!`, 3.6);
+  }
+}
+
+function chooseSpot(i) {
+  if (G.mode !== 'aim' && G.mode !== 'title') return;
+  G.spotIdx = i;
+  save.spot = i;
+  persist();
+  sfx.page();
+  say(`${spot().name} — ${spot().blurb}.`, 2.4);
+}
+
+function cycleBait() {
+  if (G.mode !== 'aim' && G.mode !== 'title') return;
+  G.baitIdx = (G.baitIdx + 1) % BAITS.length;
+  save.bait = G.baitIdx;
+  persist();
+  sfx.page();
+  say(`Bait: ${bait().name} — ${bait().blurb}.`, 2.4);
 }
 
 function beginCharge() {
@@ -127,7 +180,7 @@ function landBobber() {
   G.mode = 'wait';
   G.waitT = 0;
   const lure = save.gear.lure;
-  G.biteAt = 1.6 + rng() * Math.max(1.2, 4.6 - lure * 0.9);
+  G.biteAt = (1.6 + rng() * Math.max(1.2, 4.6 - lure * 0.9)) * bonus().biteMult;
   splash(G.bobber.x, WATER_Y + 6, 22, 110);
   sfx.splash();
 }
@@ -141,17 +194,22 @@ function startBite() {
 
 function hookFish() {
   const depth = Math.max(0, Math.min(1, (G.bobber.x - 500) / 640));
-  const species = pickSpecies(rng, save.gear.lure, depth);
+  const species = pickSpecies(rng, save.gear.lure, depth, bonus());
   G.hooked = rollCatch(rng, species);
+  G.perfectHook = G.biteWindow > 0.68; // struck in the first blink of the bite
   G.distance = 0.55 + depth * 0.45;
   G.tension = 26;
   G.slackT = 0;
   G.surgeT = 1.1 + rng() * 1.4;
   G.surging = false;
+  G.runDir = rng() < 0.5 ? -1 : 1;
+  G.runT = 1.4 + rng() * 1.6;
   G.mode = 'reel';
   splash(G.bobber.x, WATER_Y + 4, 30, 150);
   sfx.hook();
-  say('Hooked! Hold to reel — ease off when it surges!', 2.2);
+  say(G.perfectHook
+    ? 'PERFECT STRIKE! Hold to reel — steer A/D against its runs!'
+    : 'Hooked! Hold to reel — ease off on the surge, steer against its runs!', 2.4);
 }
 
 function loseFish(reason) {
@@ -159,13 +217,30 @@ function loseFish(reason) {
   else if (reason === 'slack') { sfx.escape(); say('Too much slack — it shook the hook free.', 3); }
   else { sfx.escape(); say('It slipped away at the last moment…', 2.6); }
   if (G.bobber) splash(G.bobber.x, WATER_Y + 6, 24, 130);
+  if (G.streak >= 2) say(`The streak ends at ×${G.streak}. The lake keeps the rest.`, 2.6);
+  G.streak = 0;
   G.hooked = null; G.bobber = null; G.rodBend = 0;
   G.mode = 'aim';
 }
 
 function landCatch() {
   const c = G.hooked;
+  // Streak + perfect-strike bonuses are baked into what the fish is worth.
+  G.streak++;
+  save.bestStreak = Math.max(save.bestStreak, G.streak);
+  c.streakMult = 1 + Math.min(5, G.streak - 1) * 0.1 + (G.perfectHook ? 0.15 : 0);
+  c.value = Math.round(c.value * c.streakMult);
   G.creel.push(c);
+  if (G.quest && !G.questDone) {
+    if (G.quest.kind === 'rare' && c.species.rarity >= 2) questAdvance(1);
+    else if (G.quest.kind === 'heavy' && c.kg > 4) questAdvance(1);
+    else if (G.quest.kind === 'count') questAdvance(1);
+    else if (G.quest.kind === 'streak' && G.streak > G.questProgress) questAdvance(G.streak - G.questProgress);
+    else if (G.quest.kind === 'spots' && !G.questSpots[spot().id]) {
+      G.questSpots[spot().id] = true;
+      questAdvance(1);
+    }
+  }
   G.dayCaught++;
   save.totalCaught++;
   const entry = save.log[c.species.id] || { count: 0, bestKg: 0 };
@@ -177,7 +252,7 @@ function landCatch() {
   persist();
   G.mode = 'catch';
   G.rodBend = 0;
-  sparkle(640, 210, c.species.rarity >= 2 ? 40 : 22);
+  sparkle(640, 330, c.species.rarity >= 2 ? 44 : 24);
   sfx.catchJingle(c.species.rarity >= 2);
 }
 
@@ -190,6 +265,7 @@ function sellCreel() {
   persist();
   sfx.coin();
   say(`Sold the day's catch for ${got} coins.`, 2.8);
+  if (G.quest && G.quest.kind === 'earn') questAdvance(got);
 }
 
 function buyUpgrade(up) {
@@ -242,6 +318,17 @@ function update(dt) {
   for (const r of G.ripples) { r.t += dt; r.r += 46 * dt; }
   G.ripples = G.ripples.filter((r) => r.t < 1.5);
 
+  // Ambient leaps: now and then a fish throws itself clear of the lake.
+  G.leapT -= dt;
+  if (G.leapT <= 0 && ['aim', 'wait', 'charge'].includes(G.mode)) {
+    G.leapT = 2.6 + rng() * 3.6;
+    const lx = 520 + rng() * 640;
+    G.leaps.push({ x: lx, t: 0, dur: 0.85, dir: rng() < 0.5 ? -1 : 1, species: SPECIES[Math.floor(rng() * 9)], len: 62 + rng() * 46 });
+    splash(lx, WATER_Y + 6, 12, 80);
+  }
+  for (const leap of G.leaps) leap.t += dt;
+  G.leaps = G.leaps.filter((leap) => leap.t < leap.dur);
+
   const fishing = ['aim', 'charge', 'cast', 'wait', 'bite', 'reel'].includes(G.mode);
   if (fishing) {
     G.dayT += dt / DAY_SECONDS;
@@ -283,6 +370,7 @@ function update(dt) {
       if (G.biteWindow <= 0) {
         say('Too slow — it took the bait and left.', 2.4);
         sfx.escape();
+        G.streak = 0;
         G.bobber = null;
         G.mode = 'aim';
       }
@@ -296,14 +384,24 @@ function update(dt) {
         G.surgeT = G.surging ? 0.7 + rng() * 0.9 : 1.0 + rng() * 1.5;
         if (G.surging) { splash(fishX(), WATER_Y + 4, 14, 100); }
       }
+      // The fish runs sideways; steering against the run (A/D or arrows) unloads the line,
+      // steering with it — or not steering at all during a surge — loads it.
+      G.runT -= dt;
+      if (G.runT <= 0) {
+        G.runDir = rng() < 0.5 ? -1 : 1;
+        G.runT = 1.3 + rng() * 1.7;
+      }
+      G.steer = (G.keys.arrowright || G.keys.d ? 1 : 0) - (G.keys.arrowleft || G.keys.a ? 1 : 0);
+      const countered = G.steer === -G.runDir;
+      const withRun = G.steer === G.runDir;
       if (G.holding) {
-        G.distance -= dt * (0.16 / (0.55 + strength * 0.45)) * (G.surging ? 0.35 : 1);
-        G.tension += dt * (G.surging ? 46 * strength : 17 * strength);
+        G.distance -= dt * (0.16 / (0.55 + strength * 0.45)) * (G.surging ? 0.35 : 1) * (countered ? 1.3 : 1);
+        G.tension += dt * (G.surging ? 46 * strength : 17 * strength) * (countered ? 0.45 : withRun ? 1.45 : 1);
         if (rng() < dt * 14) sfx.reelTick();
         if (G.tension > cap * 0.78 && rng() < dt * 3) sfx.strain();
       } else {
-        G.tension -= dt * 34;
-        if (G.surging) G.distance += dt * 0.05 * strength;
+        G.tension -= dt * (countered ? 48 : 34);
+        if (G.surging) G.distance += dt * 0.05 * strength * (countered ? 0.4 : 1);
       }
       G.tension = Math.max(0, G.tension);
       G.rodBend = Math.min(1, G.tension / cap);
@@ -361,27 +459,80 @@ function button(x, y, w, h, label, action, { fill = 'rgba(20,52,68,0.88)', color
 }
 
 function drawHUD() {
-  // Top-left: title, day, sun-clock.
-  panel(ctx, 14, 12, 330, 58, 0.82);
-  text(ctx, 'TIDELEDGER', 30, 32, { size: 21, color: '#ffe2aa' });
-  text(ctx, `Day ${save.day}`, 30, 54, { size: 15, color: '#bfe0ea' });
+  // Top-left: title, day, weather, sun-clock, and the day's quest with its progress.
+  panel(ctx, 14, 12, 392, 92, 0.84);
+  text(ctx, 'TIDELEDGER', 30, 34, { size: 22, color: '#ffe2aa' });
+  text(ctx, `Day ${save.day} · ${G.weather.name}`, 30, 58, { size: 15, color: '#bfe0ea' });
+  if (G.quest) {
+    const qLabel = G.questDone
+      ? `★ Quest done: ${G.quest.name} (+${G.quest.reward}c)`
+      : `Quest: ${G.quest.name}  ${G.questProgress}/${G.quest.goal} · +${G.quest.reward}c`;
+    text(ctx, qLabel, 30, 84, { size: 14.5, color: G.questDone ? '#8fd18b' : '#ffe9a3' });
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    roundRect(ctx, 30, 94, 300, 6, 3); ctx.fill();
+    ctx.fillStyle = G.questDone ? '#8fd18b' : '#ffd94d';
+    const qFrac = Math.min(1, G.questProgress / G.quest.goal);
+    if (qFrac > 0.01) { roundRect(ctx, 30, 94, 300 * qFrac, 6, 3); ctx.fill(); }
+  }
   // Day progress as a sun track.
   ctx.strokeStyle = 'rgba(255,226,170,0.5)'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(268, 62, 44, Math.PI, 0); ctx.stroke();
+  ctx.beginPath(); ctx.arc(356, 66, 38, Math.PI, 0); ctx.stroke();
   const ang = Math.PI - G.dayT * Math.PI;
   ctx.fillStyle = '#ffd94d';
-  ctx.beginPath(); ctx.arc(268 + Math.cos(ang) * 44, 62 - Math.sin(ang) * 44, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(356 + Math.cos(ang) * 38, 66 - Math.sin(ang) * 38, 6, 0, Math.PI * 2); ctx.fill();
   const hour = 6 + G.dayT * 13;
   const hh = Math.floor(hour), mm = Math.floor((hour - hh) * 60);
-  text(ctx, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, 268, 56, { size: 14, align: 'center', color: '#ffe2aa' });
+  text(ctx, `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`, 356, 60, { size: 14, align: 'center', color: '#ffe2aa' });
 
-  // Top-right: coins, creel, buttons.
-  panel(ctx, 884, 12, 382, 58, 0.82);
-  coinIcon(ctx, 908, 32, 10);
-  text(ctx, `${save.coins}`, 926, 32, { size: 20, color: '#ffd94d' });
-  text(ctx, `Creel ${G.creel.length} fish · ${creelValue()}c`, 926, 55, { size: 14.5, color: '#bfe0ea' });
+  // Top-center: the three fishing spots (keys 1/2/3 or click).
+  SPOTS.forEach((s, i) => {
+    const x = 424 + i * 148, y = 12, w = 140, h = 52;
+    const active = i === G.spotIdx;
+    ctx.fillStyle = active ? 'rgba(122,84,16,0.92)' : 'rgba(16,38,50,0.78)';
+    roundRect(ctx, x, y, w, h, 12); ctx.fill();
+    ctx.strokeStyle = active ? '#ffd94d' : 'rgba(255,226,170,0.4)';
+    ctx.lineWidth = active ? 2.6 : 1.6;
+    roundRect(ctx, x, y, w, h, 12); ctx.stroke();
+    text(ctx, `${s.key} · ${s.name}`, x + w / 2, y + 19, { size: 15.5, align: 'center', color: active ? '#fff3c4' : '#d8e6e2' });
+    text(ctx, s.blurb.split('·')[0].trim(), x + w / 2, y + 39, { size: 12, align: 'center', color: active ? '#ffe2aa' : '#8fb4c2' });
+    G.buttons.push({ x, y, w, h, action: () => chooseSpot(i) });
+  });
+
+  // Top-right: coins, creel, streak, buttons.
+  panel(ctx, 884, 12, 382, 92, 0.84);
+  coinIcon(ctx, 910, 36, 11);
+  text(ctx, `${save.coins}`, 930, 36, { size: 22, color: '#ffd94d' });
+  if (G.streak >= 2) {
+    text(ctx, `STREAK ×${G.streak}`, 988, 34, { size: 15.5, color: '#ff9d5c' });
+    text(ctx, `+${Math.min(5, G.streak - 1) * 10}% value`, 988, 53, { size: 12, color: '#ffc9a3' });
+  }
+  text(ctx, `Creel ${G.creel.length} fish · ${creelValue()}c`, 910, 66, { size: 15, color: '#bfe0ea' });
+  text(ctx, `Today: ${G.dayCaught} caught · ${G.dayEarned}c earned`, 910, 88, { size: 13.5, color: '#8fb4c2' });
   button(1096, 22, 76, 38, 'Ledger', () => openShop());
   button(1180, 22, 72, 38, soundOn() ? 'Sound' : 'Muted', () => { setSound(!soundOn()); if (soundOn()) startAmbient(); });
+
+  drawBaitChips();
+}
+
+// Bottom-left bait selector: Q cycles, or click a chip. The active bait glows.
+function drawBaitChips() {
+  if (!['aim', 'charge', 'wait', 'bite', 'reel'].includes(G.mode)) return;
+  const x0 = 14, y = H - 108;
+  panel(ctx, x0, y, 392, 56, 0.8);
+  text(ctx, 'BAIT (Q)', x0 + 14, y + 28, { size: 13, color: '#8fb4c2' });
+  BAITS.forEach((b, i) => {
+    const x = x0 + 84 + i * 102;
+    const active = i === G.baitIdx;
+    ctx.fillStyle = active ? 'rgba(122,84,16,0.92)' : 'rgba(255,255,255,0.07)';
+    roundRect(ctx, x, y + 7, 96, 42, 10); ctx.fill();
+    ctx.strokeStyle = active ? '#ffd94d' : 'rgba(255,226,170,0.3)';
+    ctx.lineWidth = active ? 2.4 : 1.4;
+    roundRect(ctx, x, y + 7, 96, 42, 10); ctx.stroke();
+    drawBaitIcon(ctx, b.icon, x + 20, y + 28, G.time);
+    text(ctx, b.name.split(' ')[0], x + 58, y + 20, { size: 13.5, align: 'center', color: active ? '#fff3c4' : '#d8e6e2' });
+    text(ctx, b.name.split(' ').slice(1).join(' ') || 'bait', x + 58, y + 37, { size: 11.5, align: 'center', color: active ? '#ffe2aa' : '#8fb4c2' });
+    G.buttons.push({ x, y: y + 7, w: 96, h: 42, action: () => { if (G.baitIdx !== i) { G.baitIdx = i; save.bait = i; persist(); sfx.page(); say(`Bait: ${b.name} — ${b.blurb}.`, 2.4); } } });
+  });
 }
 
 function hintBar(msg) {
@@ -391,11 +542,27 @@ function hintBar(msg) {
 }
 
 function drawScene() {
-  const p = drawSky(ctx, G.dayT, G.time);
-  drawWater(ctx, p, G.dayT, G.time);
+  const p = drawSky(ctx, G.dayT, G.time, G.weather.id);
+  drawWater(ctx, p, G.dayT, G.time, spot().id, G.weather.id);
+  // Each spot tints the whole lake its own colour.
+  ctx.fillStyle = spot().tint;
+  ctx.fillRect(0, WATER_Y, W, H - WATER_Y);
 
-  // Ambient shadow fish under the surface.
-  for (const s of G.shadows) drawShadowFish(ctx, s.x, s.y, s.len, s.dir, G.time * 6 + s.ph, 0.3);
+  // Ambient fish under the surface: real species colours, dimmed by depth.
+  for (const s of G.shadows) {
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    drawFish(ctx, s.species, s.x, s.y, s.len, s.dir, G.time * 6 + s.ph);
+    ctx.restore();
+  }
+  // Leaping fish arcing clear of the water.
+  for (const leap of G.leaps) {
+    const t = leap.t / leap.dur;
+    const lx = leap.x + leap.dir * t * 120;
+    const ly = WATER_Y + 8 - Math.sin(t * Math.PI) * 92;
+    drawFish(ctx, leap.species, lx, ly, leap.len, leap.dir, G.time * 12, leap.dir * (0.7 - t * 1.4));
+    if (t > 0.92) splash(lx, WATER_Y + 6, 8, 60);
+  }
 
   // Ripples.
   for (const r of G.ripples) {
@@ -454,12 +621,18 @@ function drawScene() {
 
   if (G.mode === 'reel' && G.hooked) {
     const fx = fishX();
-    const leap = G.surging ? Math.abs(Math.sin(G.time * 5.2)) * 46 : Math.abs(Math.sin(G.time * 2.6)) * 10;
-    const fy = WATER_Y + 16 - leap;
-    drawLine(fx + 30, fy - 6, G.tension > 40 ? 2 : 16);
-    drawShadowFish(ctx, fx, WATER_Y + 34, 96, -1, G.time * 11, 0.4);
-    drawFish(ctx, G.hooked.species, fx, fy, 92 + G.hooked.species.rarity * 9, -1, G.time * 13, -0.35 + Math.sin(G.time * 7) * 0.22);
-    if (G.surging) text(ctx, 'SURGE — ease off!', fx, fy - 74, { size: 22, align: 'center', color: '#ff9d7a' });
+    const leap = G.surging ? Math.abs(Math.sin(G.time * 5.2)) * 74 : Math.abs(Math.sin(G.time * 2.6)) * 14;
+    const fy = WATER_Y + 20 - leap;
+    drawLine(fx + 34, fy - 8, G.tension > 40 ? 2 : 16);
+    drawShadowFish(ctx, fx, WATER_Y + 44, 120, -1, G.time * 11, 0.4);
+    drawFish(ctx, G.hooked.species, fx, fy, 118 + G.hooked.species.rarity * 13, -1, G.time * 13, -0.35 + Math.sin(G.time * 7) * 0.22);
+    if (G.surging) text(ctx, 'SURGE — ease off!', fx, fy - 96, { size: 24, align: 'center', color: '#ff9d7a' });
+    // Run arrow: the fish is bolting this way — steer the other way.
+    const countered = G.steer === -G.runDir;
+    const arrow = G.runDir < 0 ? '◀◀ it runs LEFT — hold D' : 'it runs RIGHT — hold A ▶▶';
+    ctx.fillStyle = countered ? 'rgba(38,92,68,0.88)' : 'rgba(8,26,36,0.82)';
+    roundRect(ctx, fx - 150, fy - 148, 300, 34, 10); ctx.fill();
+    text(ctx, countered ? '✓ countered — reel!' : arrow, fx, fy - 131, { size: 16.5, align: 'center', color: countered ? '#d8ffd8' : '#ffe9a3' });
     drawReelMeters();
   }
 
@@ -472,7 +645,7 @@ function drawScene() {
 
 function drawReelMeters() {
   const cap = TENSION_CAP[save.gear.line];
-  const x = 440, y = 92, w = 560;
+  const x = 440, y = 168, w = 560;
   panel(ctx, x - 18, y - 34, w + 36, 104, 0.85);
   text(ctx, 'LINE TENSION', x, y - 14, { size: 14, color: '#bfe0ea' });
   text(ctx, G.surging ? 'it is running!' : G.holding ? 'reeling…' : 'hold SPACE / mouse to reel', x + w, y - 14, { size: 14, align: 'right', color: G.surging ? '#ff9d7a' : '#ffe2aa' });
@@ -494,11 +667,11 @@ function drawReelMeters() {
   ctx.fillStyle = '#6db7e8';
   if (G.distance > 0.01) { roundRect(ctx, x, y + 50, w * G.distance, 14, 7); ctx.fill(); }
   drawFish(ctx, G.hooked.species, x + w * G.distance, y + 57, 34, -1, G.time * 10);
-  text(ctx, 'pier', x + 2, y + 57, { size: 12, color: '#dff2f8' });
+  text(ctx, '◀ pier', x + w, y + 40, { size: 12.5, align: 'right', color: '#dff2f8' });
 }
 
 function drawCharge() {
-  const x = 440, y = 96, w = 560;
+  const x = 440, y = 172, w = 560;
   panel(ctx, x - 18, y - 36, w + 36, 84, 0.85);
   text(ctx, 'CAST POWER', x, y - 16, { size: 15, color: '#bfe0ea' });
   text(ctx, 'release to cast!', x + w, y - 16, { size: 15, align: 'right', color: '#ffe2aa' });
@@ -519,29 +692,29 @@ function drawCatchCard() {
   if (!c) return;
   ctx.fillStyle = 'rgba(6,20,28,0.45)';
   ctx.fillRect(0, 0, W, H);
-  const x = 390, y = 66, w = 500, h = 348;
+  const x = 365, y = 128, w = 550, h = 404;
   panel(ctx, x, y, w, h, 0.96);
   const rarity = RARITY[c.species.rarity];
-  text(ctx, c.trophy ? '★ TROPHY CATCH ★' : 'CAUGHT!', x + w / 2, y + 36, { size: 27, align: 'center', color: '#ffe2aa' });
+  text(ctx, c.trophy ? '★ TROPHY CATCH ★' : 'CAUGHT!', x + w / 2, y + 40, { size: 30, align: 'center', color: '#ffe2aa' });
+  if (G.perfectHook) text(ctx, 'PERFECT STRIKE +15%', x + w / 2, y + 68, { size: 16, align: 'center', color: '#8fd18b' });
   // Fish portrait over a little water disc.
-  const disc = ctx.createRadialGradient(x + w / 2, y + 132, 8, x + w / 2, y + 132, 128);
+  const disc = ctx.createRadialGradient(x + w / 2, y + 160, 8, x + w / 2, y + 160, 150);
   disc.addColorStop(0, 'rgba(109,183,232,0.5)');
   disc.addColorStop(1, 'rgba(109,183,232,0.04)');
   ctx.fillStyle = disc;
-  ctx.beginPath(); ctx.ellipse(x + w / 2, y + 132, 190, 72, 0, 0, Math.PI * 2); ctx.fill();
-  drawFish(ctx, c.species, x + w / 2, y + 130, 250, 1, G.time * 6, Math.sin(G.time * 2.4) * 0.05);
-  text(ctx, c.species.name, x + w / 2, y + 216, { size: 30, align: 'center' });
-  text(ctx, `${'★'.repeat(c.species.rarity + 1)} ${rarity.label}`, x + w / 2, y + 244, { size: 17, align: 'center', color: rarity.color });
-  text(ctx, `${c.kg.toFixed(2)} kg · ${c.cm} cm`, x + w / 2, y + 272, { size: 19, align: 'center', color: '#bfe0ea' });
-  text(ctx, `“${c.species.blurb}”`, x + w / 2, y + 298, { size: 15.5, align: 'center', color: '#d8e6e2', weight: 'italic' });
+  ctx.beginPath(); ctx.ellipse(x + w / 2, y + 160, 215, 82, 0, 0, Math.PI * 2); ctx.fill();
+  drawFish(ctx, c.species, x + w / 2, y + 158, 300, 1, G.time * 6, Math.sin(G.time * 2.4) * 0.05);
+  text(ctx, c.species.name, x + w / 2, y + 258, { size: 33, align: 'center' });
+  text(ctx, `${'★'.repeat(c.species.rarity + 1)} ${rarity.label}`, x + w / 2, y + 288, { size: 18, align: 'center', color: rarity.color });
+  text(ctx, `${c.kg.toFixed(2)} kg · ${c.cm} cm`, x + w / 2, y + 316, { size: 20, align: 'center', color: '#bfe0ea' });
+  text(ctx, `“${c.species.blurb}”`, x + w / 2, y + 342, { size: 16, align: 'center', color: '#d8e6e2', weight: 'italic' });
   const count = save.log[c.species.id]?.count || 1;
   text(ctx, G.newSpecies ? 'NEW species — first page in your ledger!' : `Ledger: ${count} caught · best ${(save.log[c.species.id]?.bestKg || c.kg).toFixed(2)} kg`,
-    x + w / 2 - 70, y + 326, { size: 15, align: 'center', color: G.newSpecies ? '#ffd94d' : '#bfe0ea' });
-  coinIcon(ctx, x + w / 2 + 118, y + 326, 10);
-  text(ctx, `worth ${c.value}`, x + w / 2 + 134, y + 326, { size: 17, color: '#ffd94d' });
-  button(x + w / 2 - 110, y + h - 4, 220, 0, '', () => {}); // spacer keeps button list tidy
-  G.buttons.pop();
-  button(540, 428, 200, 40, 'Into the creel', () => { G.hooked = null; G.bobber = null; G.mode = G.dayT >= 1 ? 'aim' : 'aim'; if (G.dayT >= 1) endDay(); });
+    x + w / 2 - 78, y + 372, { size: 15.5, align: 'center', color: G.newSpecies ? '#ffd94d' : '#bfe0ea' });
+  coinIcon(ctx, x + w / 2 + 126, y + 372, 10);
+  text(ctx, `worth ${c.value}`, x + w / 2 + 142, y + 372, { size: 18, color: '#ffd94d' });
+  if (G.streak >= 2) text(ctx, `STREAK ×${G.streak} — value ×${(c.streakMult || 1).toFixed(2)}`, x + w / 2, y + h - 14, { size: 15, align: 'center', color: '#ff9d5c' });
+  button(530, 552, 220, 46, 'Into the creel', () => { G.hooked = null; G.bobber = null; G.mode = 'aim'; if (G.dayT >= 1) endDay(); }, { size: 18 });
 }
 
 function openShop() {
@@ -558,7 +731,7 @@ function closeShop() {
 function drawShop() {
   ctx.fillStyle = 'rgba(6,20,28,0.55)';
   ctx.fillRect(0, 0, W, H);
-  const x = 56, y = 40, w = 1168, h = 400;
+  const x = 56, y = 36, w = 1168, h = 648;
   panel(ctx, x, y, w, h, 0.97);
   text(ctx, 'THE TIDELEDGER', x + 34, y + 38, { size: 27, color: '#ffe2aa' });
   text(ctx, `Day ${save.day} · ${save.totalCaught} fish all-time · best day ${save.bestDay}c`, x + 34, y + 66, { size: 15.5, color: '#bfe0ea' });
@@ -566,22 +739,24 @@ function drawShop() {
   text(ctx, `${save.coins} coins`, x + w - 282, y + 38, { size: 21, color: '#ffd94d' });
   button(x + w - 128, y + 18, 96, 40, 'Close ✕', () => closeShop());
 
-  // Left: species log, two columns of five.
-  text(ctx, 'SPECIES LOG', x + 34, y + 100, { size: 16, color: '#8fd0e8' });
+  // Left: species log, two columns of six — twelve species to fill the ledger.
+  text(ctx, `SPECIES LOG — ${Object.keys(save.log).length}/${SPECIES.length} discovered`, x + 34, y + 100, { size: 16, color: '#8fd0e8' });
   SPECIES.forEach((s, i) => {
-    const col = Math.floor(i / 5), row = i % 5;
-    const lx = x + 30 + col * 318, ly = y + 122 + row * 52;
+    const col = Math.floor(i / 6), row = i % 6;
+    const lx = x + 30 + col * 318, ly = y + 122 + row * 66;
     const entry = save.log[s.id];
     ctx.fillStyle = entry ? 'rgba(255,255,255,0.07)' : 'rgba(255,255,255,0.03)';
-    roundRect(ctx, lx, ly, 302, 44, 9); ctx.fill();
-    if (entry) drawFish(ctx, s, lx + 44, ly + 22, 66, 1, G.time * 5 + i);
-    else text(ctx, '?', lx + 44, ly + 22, { size: 26, align: 'center', color: '#5d7a86' });
-    text(ctx, entry ? s.name : 'Undiscovered', lx + 92, ly + 15, { size: 16.5, color: entry ? '#f4ead8' : '#7d97a1' });
+    roundRect(ctx, lx, ly, 302, 56, 9); ctx.fill();
+    if (entry) drawFish(ctx, s, lx + 46, ly + 28, 76, 1, G.time * 5 + i);
+    else text(ctx, '?', lx + 46, ly + 28, { size: 28, align: 'center', color: '#5d7a86' });
+    text(ctx, entry ? s.name : 'Undiscovered', lx + 96, ly + 19, { size: 17, color: entry ? '#f4ead8' : '#7d97a1' });
     text(ctx, entry
       ? `${'★'.repeat(s.rarity + 1)} ${RARITY[s.rarity].label} · ×${entry.count} · best ${entry.bestKg.toFixed(2)} kg`
       : `${'★'.repeat(s.rarity + 1)} ${RARITY[s.rarity].label} · not yet caught`,
-      lx + 92, ly + 33, { size: 13.5, color: RARITY[s.rarity].color });
+      lx + 96, ly + 40, { size: 13.5, color: RARITY[s.rarity].color });
   });
+  text(ctx, `Best streak ×${save.bestStreak} · quests completed ${save.questsDone} · ${G.weather.name} today`,
+    x + 34, y + h - 24, { size: 14.5, color: '#8fb4c2' });
 
   // Right: sell + upgrades.
   const rx = x + 696;
@@ -593,46 +768,63 @@ function drawShop() {
   button(rx + 272, y + 124, 118, 38, 'Sell all', () => sellCreel(), { fill: 'rgba(122,84,16,0.9)', color: '#ffe9a3' });
 
   UPGRADES.forEach((up, i) => {
-    const uy = y + 180 + i * 50;
+    const uy = y + 184 + i * 62;
     const tier = save.gear[up.id];
     ctx.fillStyle = 'rgba(255,255,255,0.06)';
-    roundRect(ctx, rx, uy, 404, 46, 10); ctx.fill();
-    text(ctx, `${i + 1}. ${up.name}`, rx + 16, uy + 16, { size: 16.5 });
-    text(ctx, tier >= 3 ? 'fully upgraded' : up.desc[tier], rx + 16, uy + 34, { size: 13.5, color: '#bfe0ea' });
+    roundRect(ctx, rx, uy, 404, 54, 10); ctx.fill();
+    text(ctx, `${i + 1}. ${up.name}`, rx + 16, uy + 19, { size: 17 });
+    text(ctx, tier >= 3 ? 'fully upgraded' : up.desc[tier], rx + 16, uy + 39, { size: 13.5, color: '#bfe0ea' });
     // Tier pips.
     for (let t = 0; t < 3; t++) {
       ctx.fillStyle = t < tier ? '#ffd94d' : 'rgba(255,255,255,0.2)';
-      ctx.beginPath(); ctx.arc(rx + 238 + t * 20, uy + 23, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(rx + 238 + t * 20, uy + 27, 6, 0, Math.PI * 2); ctx.fill();
     }
     if (tier < 3) {
       const price = up.tiers[tier];
-      button(rx + 304, uy + 5, 88, 36, `${price}c`, () => buyUpgrade(up),
+      button(rx + 304, uy + 8, 88, 38, `${price}c`, () => buyUpgrade(up),
         { fill: save.coins >= price ? 'rgba(38,92,68,0.92)' : 'rgba(70,70,70,0.8)', color: save.coins >= price ? '#d8ffd8' : '#b9b9b9' });
     } else {
-      text(ctx, 'MAX', rx + 348, uy + 23, { size: 16, align: 'center', color: '#ffd94d' });
+      text(ctx, 'MAX', rx + 348, uy + 27, { size: 16, align: 'center', color: '#ffd94d' });
     }
   });
-  text(ctx, 'Keys 1–4 buy gear · S sells the creel · L / Esc closes', rx, y + h - 16, { size: 13.5, color: '#8fb4c2' });
+
+  // Today's quest, big and proud, under the gear.
+  const qy = y + 448;
+  ctx.fillStyle = G.questDone ? 'rgba(80,160,90,0.16)' : 'rgba(255,217,77,0.1)';
+  roundRect(ctx, rx, qy, 404, 92, 12); ctx.fill();
+  ctx.strokeStyle = G.questDone ? 'rgba(143,209,139,0.6)' : 'rgba(255,217,77,0.45)';
+  ctx.lineWidth = 1.8;
+  roundRect(ctx, rx, qy, 404, 92, 12); ctx.stroke();
+  text(ctx, G.questDone ? '★ TODAY’S QUEST — DONE' : 'TODAY’S QUEST', rx + 16, qy + 22, { size: 15, color: G.questDone ? '#8fd18b' : '#ffe9a3' });
+  text(ctx, G.quest.name, rx + 16, qy + 46, { size: 17.5 });
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  roundRect(ctx, rx + 16, qy + 62, 280, 10, 5); ctx.fill();
+  ctx.fillStyle = G.questDone ? '#8fd18b' : '#ffd94d';
+  const qFrac2 = Math.min(1, G.questProgress / G.quest.goal);
+  if (qFrac2 > 0.01) { roundRect(ctx, rx + 16, qy + 62, 280 * qFrac2, 10, 5); ctx.fill(); }
+  text(ctx, `${G.questProgress}/${G.quest.goal} · +${G.quest.reward}c`, rx + 388, qy + 67, { size: 15, align: 'right', color: '#ffd94d' });
+  text(ctx, 'Keys 1–4 buy gear · S sells the creel · L / Esc closes', rx, y + h - 24, { size: 13.5, color: '#8fb4c2' });
 }
 
 function drawTitle() {
   ctx.fillStyle = 'rgba(6,20,28,0.34)';
   ctx.fillRect(0, 0, W, H);
-  text(ctx, 'TIDELEDGER', W / 2, 104, { size: 76, align: 'center', color: '#fff3c4' });
-  text(ctx, 'One Day on the Pier', W / 2, 150, { size: 27, align: 'center', color: '#ffe2aa', weight: 'italic' });
-  panel(ctx, 340, 182, 600, 128, 0.88);
-  text(ctx, 'Aim with the mouse · hold SPACE to charge · release to cast', W / 2, 212, { size: 18, align: 'center' });
-  text(ctx, 'When the bobber strikes — ! — press fast to hook the fish', W / 2, 240, { size: 18, align: 'center' });
-  text(ctx, 'Hold to reel, ease off on the surge, sell before dusk', W / 2, 268, { size: 18, align: 'center' });
-  text(ctx, 'L opens your ledger & gear shop · M mutes', W / 2, 294, { size: 15.5, align: 'center', color: '#bfe0ea' });
-  button(520, 332, 240, 54, save.day > 1 || save.totalCaught ? `Continue — Day ${save.day}` : 'Start fishing', () => { startAmbient(); startDay(); }, { size: 20 });
-  if (save.totalCaught) text(ctx, `${save.totalCaught} fish caught all-time · ${save.coins} coins in the purse`, W / 2, 410, { size: 15.5, align: 'center', color: '#dff2f8' });
+  text(ctx, 'TIDELEDGER', W / 2, 128, { size: 92, align: 'center', color: '#fff3c4' });
+  text(ctx, 'One Day on the Pier', W / 2, 188, { size: 30, align: 'center', color: '#ffe2aa', weight: 'italic' });
+  panel(ctx, 300, 224, 680, 196, 0.88);
+  text(ctx, 'Aim with the mouse · hold SPACE to charge · release to cast', W / 2, 258, { size: 19, align: 'center' });
+  text(ctx, 'When the bobber strikes — ! — press fast: a perfect strike pays +15%', W / 2, 290, { size: 19, align: 'center' });
+  text(ctx, 'Hold to reel, ease off on the surge, steer A/D against its runs', W / 2, 322, { size: 19, align: 'center' });
+  text(ctx, 'Three spots (1/2/3) · three baits (Q) · weather & a daily quest', W / 2, 354, { size: 17, align: 'center', color: '#ffe9a3' });
+  text(ctx, 'Fill the ledger of 12 species, sell the creel, buy gear before dusk · L = ledger', W / 2, 386, { size: 15.5, align: 'center', color: '#bfe0ea' });
+  button(500, 448, 280, 60, save.day > 1 || save.totalCaught ? `Continue — Day ${save.day}` : 'Start fishing', () => { startAmbient(); startDay(); }, { size: 21 });
+  if (save.totalCaught) text(ctx, `${save.totalCaught} fish caught all-time · ${save.coins} coins in the purse`, W / 2, 540, { size: 16, align: 'center', color: '#dff2f8' });
 }
 
 function drawDayEnd() {
   ctx.fillStyle = 'rgba(6,20,28,0.5)';
   ctx.fillRect(0, 0, W, H);
-  const x = 390, y = 62, w = 500, h = 330;
+  const x = 365, y = 140, w = 550, h = 380;
   panel(ctx, x, y, w, h, 0.96);
   text(ctx, `DAY ${save.day} — LEDGER CLOSED`, x + w / 2, y + 42, { size: 27, align: 'center', color: '#ffe2aa' });
   text(ctx, 'The lantern is lit and the lake goes quiet.', x + w / 2, y + 74, { size: 16, align: 'center', color: '#bfe0ea', weight: 'italic' });
@@ -653,7 +845,7 @@ function drawDayEnd() {
     text(ctx, `Best of the day: ${G.dayBest.species.name}, ${G.dayBest.kg.toFixed(2)} kg (${G.dayBest.value}c)`,
       x + 190, y + h - 44, { size: 16.5, color: '#ffe2aa' });
   }
-  button(520, 408, 240, 50, `Sleep — start Day ${save.day + 1}`, () => nextDay(), { size: 18 });
+  button(500, 548, 280, 54, `Sleep — start Day ${save.day + 1}`, () => nextDay(), { size: 19 });
 }
 
 function render() {
@@ -668,18 +860,18 @@ function render() {
   if (G.messageT > 0 && G.mode !== 'shop') {
     ctx.fillStyle = 'rgba(8,26,36,0.82)';
     const wdt = Math.min(980, 60 + G.message.length * 9.4);
-    roundRect(ctx, W / 2 - wdt / 2, 82, wdt, 38, 11); ctx.fill();
-    text(ctx, G.message, W / 2, 101, { size: 18, align: 'center', color: '#fff3c4' });
+    roundRect(ctx, W / 2 - wdt / 2, 116, wdt, 40, 11); ctx.fill();
+    text(ctx, G.message, W / 2, 136, { size: 18, align: 'center', color: '#fff3c4' });
   }
 
   switch (G.mode) {
     case 'title': drawTitle(); break;
-    case 'aim': hintBar('Mouse aims · HOLD Space (or mouse) to charge the cast · L = ledger & shop · deeper water, rarer fish'); break;
+    case 'aim': hintBar('Mouse aims · HOLD Space to charge · 1/2/3 spots · Q bait · L ledger & shop · deeper = rarer'); break;
     case 'charge': hintBar('Release to cast — the gold mark is deep water, where the rare ones live'); break;
     case 'cast': hintBar('Away it goes…'); break;
     case 'wait': hintBar('Watch the bobber… a shadow circling means a bite is near'); break;
-    case 'bite': hintBar('STRIKE! Press Space or click NOW!'); break;
-    case 'reel': hintBar('HOLD to reel · RELEASE when it surges or the line snaps · too slack and it escapes'); break;
+    case 'bite': hintBar('STRIKE! Press Space or click NOW — fast strike = perfect +15%!'); break;
+    case 'reel': hintBar('HOLD to reel · RELEASE on the surge · steer A/D against its runs · slack loses it'); break;
     case 'catch': drawCatchCard(); break;
     case 'shop': drawShop(); break;
     case 'dayend': drawDayEnd(); break;
@@ -731,8 +923,9 @@ canvas.addEventListener('pointerdown', (e) => {
 window.addEventListener('pointerup', () => { G.mouse.down = false; release(); });
 
 window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
   const k = e.key.toLowerCase();
+  G.keys[k] = true;
+  if (e.repeat) return;
   if (k === ' ' || k === 'enter') {
     e.preventDefault();
     startAmbient();
@@ -740,9 +933,13 @@ window.addEventListener('keydown', (e) => {
     if (G.mode === 'dayend') { nextDay(); return; }
     press();
   } else if (k === 'arrowleft' || k === 'a') {
-    G.aimX = Math.max(440, G.aimX - 36);
+    if (G.mode === 'aim') G.aimX = Math.max(440, G.aimX - 36);
   } else if (k === 'arrowright' || k === 'd') {
-    G.aimX = Math.min(CAST_RANGE[save.gear.rod], G.aimX + 36);
+    if (G.mode === 'aim') G.aimX = Math.min(CAST_RANGE[save.gear.rod], G.aimX + 36);
+  } else if (['1', '2', '3'].includes(k) && G.mode === 'aim') {
+    chooseSpot(Number(k) - 1);
+  } else if (k === 'q') {
+    cycleBait();
   } else if (k === 'l' || k === 'tab') {
     e.preventDefault();
     if (G.mode === 'shop') closeShop();
@@ -759,46 +956,58 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => {
+  G.keys[e.key.toLowerCase()] = false;
   if (e.key === ' ') release();
 });
 
 // ---------- staged screenshot scenes (deterministic, real game rendering) ----------
 function stageShot(name) {
   G.time = 14.25;
+  // Shared staged progress: day 3, a streak running, quest two-thirds done.
+  save.day = 3; save.coins = 268; save.gear = { rod: 2, line: 1, lure: 1, creel: 1 };
+  save.bestStreak = 5; save.questsDone = 2;
+  G.weather = { id: 'golden', name: 'Golden Calm', blurb: 'trophy fish feed at the light', biteMult: 0.9, rare: 1.3, epic: 1.4 };
+  G.quest = { id: 'rare3', name: 'Catch 3 Rare-or-better fish', goal: 3, reward: 120, kind: 'rare' };
+  G.questProgress = 2; G.questDone = false;
+  G.streak = 3; G.dayCaught = 5; G.dayEarned = 96;
+  G.spotIdx = 1; G.baitIdx = 1; // Lantern Deep, Shrimp Skewer
   if (name === 'cast') {
-    save.day = 3; save.coins = 148; save.gear.rod = 2;
-    G.dayT = 0.3; G.mode = 'charge'; G.charge = 0.92; G.aimX = 1060; G.armPose = 0.8; G.rodBend = 0.27;
-    G.creel = [{ species: SPECIES[1], kg: 0.8, cm: 34, value: 9 }, { species: SPECIES[3], kg: 1.6, cm: 48, value: 24 }];
+    G.leaps.push({ x: 720, t: 0.4, dur: 0.85, dir: 1, species: SPECIES[5], len: 72 });
+    G.dayT = 0.82; G.mode = 'charge'; G.charge = 0.92; G.aimX = 1010; G.armPose = 0.8; G.rodBend = 0.27;
+    G.creel = [{ species: SPECIES[1], kg: 0.8, cm: 34, value: 9 }, { species: SPECIES[3], kg: 1.6, cm: 48, value: 24 }, { species: SPECIES[5], kg: 3.1, cm: 62, value: 58 }];
   } else if (name === 'hook') {
-    save.day = 3; save.coins = 148;
+    G.weather = { id: 'rain', name: 'Soft Rain', blurb: 'rain rings wake the lake', biteMult: 0.55, rare: 1.15, epic: 1.1 };
+    G.spotIdx = 2; G.baitIdx = 2; // Misty Cove, Firefly Jar
     G.dayT = 0.52; G.mode = 'reel';
     G.bobber = { x: 980, y: WATER_Y + 20 };
     G.hooked = { species: SPECIES[8], kg: 8.4, cm: 96, value: 196, trophy: false };
     G.distance = 0.62; G.tension = 71; G.surging = true; G.holding = false; G.rodBend = 0.71;
+    G.runDir = 1; G.steer = 0;
     G.creel = [{ species: SPECIES[1], kg: 0.8, cm: 34, value: 9 }, { species: SPECIES[3], kg: 1.6, cm: 48, value: 24 }, { species: SPECIES[5], kg: 3.1, cm: 62, value: 58 }];
-    splash(760, WATER_Y + 4, 30, 150);
+    splash(760, WATER_Y + 4, 34, 160);
   } else if (name === 'catch') {
-    save.day = 3; save.coins = 148;
     G.dayT = 0.68; G.mode = 'catch';
-    G.hooked = { species: SPECIES[9], kg: 14.6, cm: 128, value: 512, trophy: true };
+    G.hooked = { species: SPECIES[11], kg: 14.6, cm: 128, value: 589, trophy: true, streakMult: 1.35 };
     G.newSpecies = true;
+    G.perfectHook = true;
+    G.streak = 4; G.questProgress = 3; G.questDone = true;
     save.log = { minnow: { count: 9, bestKg: 0.31 }, perch: { count: 6, bestKg: 0.94 }, carp: { count: 4, bestKg: 2.4 }, trout: { count: 3, bestKg: 1.9 }, koi: { count: 1, bestKg: 3.1 }, leviathan: { count: 1, bestKg: 14.6 } };
-    G.creel = [{ species: SPECIES[1], kg: 0.8, cm: 34, value: 9 }, { species: SPECIES[9], kg: 14.6, cm: 128, value: 512 }];
-    sparkle(640, 200, 34);
+    G.creel = [{ species: SPECIES[1], kg: 0.8, cm: 34, value: 9 }, { species: SPECIES[11], kg: 14.6, cm: 128, value: 589 }];
+    sparkle(640, 300, 40);
   } else if (name === 'shop') {
-    save.day = 4; save.coins = 386; save.totalCaught = 47; save.bestDay = 312;
+    save.day = 4; save.coins = 486; save.totalCaught = 63; save.bestDay = 412;
     save.gear = { rod: 2, line: 1, lure: 2, creel: 1 };
     save.log = {
       minnow: { count: 14, bestKg: 0.36 }, perch: { count: 11, bestKg: 1.02 }, carp: { count: 7, bestKg: 2.9 },
       trout: { count: 6, bestKg: 2.2 }, darter: { count: 4, bestKg: 0.61 }, koi: { count: 3, bestKg: 4.4 },
-      eel: { count: 2, bestKg: 3.3 }, catfish: { count: 1, bestKg: 6.8 },
+      eel: { count: 2, bestKg: 3.3 }, catfish: { count: 1, bestKg: 6.8 }, pike: { count: 2, bestKg: 5.1 },
     };
     G.dayT = 0.84; G.mode = 'shop'; G.shopFrom = 'aim';
     G.creel = [
       { species: SPECIES[5], kg: 3.4, cm: 64, value: 61 },
       { species: SPECIES[6], kg: 2.6, cm: 71, value: 72 },
+      { species: SPECIES[9], kg: 4.2, cm: 78, value: 88 },
       { species: SPECIES[3], kg: 1.8, cm: 51, value: 27 },
-      { species: SPECIES[1], kg: 0.9, cm: 36, value: 10 },
     ];
   }
   // Settle particles to a photogenic frozen instant.
