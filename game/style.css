@@ -1,0 +1,15 @@
+/* Tideledger shell: a fixed 1280x480 stage that scales to the window, letterboxed on a deep-sea backdrop. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: radial-gradient(120% 140% at 50% 0%, #123a4d 0%, #0a2432 55%, #05161f 100%);
+  display: grid; place-items: center; overflow: hidden;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+#stage { position: relative; width: min(100vw, calc(100vh * 1280 / 480)); aspect-ratio: 1280 / 480; }
+#game {
+  width: 100%; height: 100%; display: block; border-radius: 10px;
+  box-shadow: 0 24px 70px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08);
+  cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+#fallback { position: absolute; inset: auto 0 -2.2em; text-align: center; color: #9fc6d4; font-size: 14px; }
