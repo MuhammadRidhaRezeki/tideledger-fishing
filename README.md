@@ -1,5 +1,11 @@
 # Tideledger — One Day on the Pier
 
+[![make.fun · best-fishing-game-20261213-1200](https://make.fun/badge/best-fishing-game-20261213-1200.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+[![rank](https://make.fun/badge/best-fishing-game-20261213-1200/MuhammadRidhaRezeki/tideledger-fishing/rank.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+[![reward](https://make.fun/badge/best-fishing-game-20261213-1200/MuhammadRidhaRezeki/tideledger-fishing/reward.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+
+Built for the [make.fun fishing game bounty](https://make.fun/bounty/best-fishing-game-20261213-1200).
+
 A complete fishing game in plain canvas and WebAudio. No libraries, no assets, no network:
 every pixel is drawn with paths and every sound is synthesised.
 
