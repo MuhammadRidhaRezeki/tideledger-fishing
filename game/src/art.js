@@ -64,11 +64,16 @@ export function drawSky(ctx, dayT, time, weatherId = 'sunny') {
   ctx.fillStyle = 'rgba(255,255,255,0.75)';
   ctx.beginPath(); ctx.arc(sunX, sunY, 19, 0, Math.PI * 2); ctx.fill();
 
-  // Clouds: soft overlapping ellipses drifting slowly.
-  ctx.fillStyle = 'rgba(255,255,255,0.82)';
+  // Clouds: shaded bellies, lit tops, drifting slowly; dusk turns them rose.
+  const duskiness = Math.max(0, (dayT - 0.7) / 0.3, (0.14 - dayT) / 0.14);
   for (const c of CLOUDS) {
     const x = ((c.x + time * c.v) % (W + 260)) - 130;
     ctx.save(); ctx.translate(x, c.y); ctx.scale(c.s, c.s * 0.62);
+    ctx.fillStyle = `rgba(${Math.round(lerp(196, 232, duskiness))},${Math.round(lerp(214, 168, duskiness))},${Math.round(lerp(228, 168, duskiness))},0.75)`;
+    for (const [dx, dy, r] of [[0, 7, 34], [30, 10, 26], [-32, 12, 24], [8, -5, 24]]) {
+      ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = `rgba(255,${Math.round(lerp(255, 226, duskiness))},${Math.round(lerp(255, 205, duskiness))},0.88)`;
     for (const [dx, dy, r] of [[0, 0, 34], [30, 4, 26], [-32, 6, 24], [8, -12, 24]]) {
       ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill();
     }
@@ -142,6 +147,14 @@ function drawPeak(ctx, cx, baseY, wdt, hgt, p) {
   ctx.lineTo(cx, baseY - hgt);
   ctx.lineTo(cx + wdt * 0.2, baseY - hgt * 0.66);
   ctx.lineTo(cx + wdt / 2, baseY);
+  ctx.closePath(); ctx.fill();
+  // Sunlit eastern facet, so the peak has a lit face and a shadow face.
+  ctx.fillStyle = css(mix(p.sun, [150, 170, 196], 0.45), 0.4);
+  ctx.beginPath();
+  ctx.moveTo(cx, baseY - hgt);
+  ctx.lineTo(cx + wdt * 0.2, baseY - hgt * 0.66);
+  ctx.lineTo(cx + wdt / 2, baseY);
+  ctx.lineTo(cx + wdt * 0.08, baseY);
   ctx.closePath(); ctx.fill();
   // Snow cap with a jagged lower edge.
   ctx.fillStyle = 'rgba(250,252,255,0.92)';
@@ -282,6 +295,16 @@ export function drawWater(ctx, p, dayT, time, spotId = 'shallows', weatherId = '
     ctx.fillStyle = '#6d4c2f';
     ctx.beginPath(); ctx.ellipse(r.x + r.lean + sway, WATER_Y + 4 - r.h, 3, 8, 0.2, 0, Math.PI * 2); ctx.fill();
   }
+
+  // Foam lace along the shoreline where water meets the far bank.
+  ctx.strokeStyle = 'rgba(245,252,252,0.55)';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 14) {
+    const yy = WATER_Y + 3 + Math.sin(x * 0.03 + time * 1.8) * 1.8;
+    if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+  }
+  ctx.stroke();
 
   drawSpotProps(ctx, spotId, time);
   drawBoat(ctx, time, dayT);
@@ -507,53 +530,130 @@ export function drawShadowFish(ctx, x, y, len, dir, wiggle, alpha = 0.34) {
   ctx.restore();
 }
 
-// The hero fish drawing: body, belly, fins, pattern, eye. dir=1 faces right.
+// Species silhouettes: each fish reads as itself at a glance — the eel is a ribbon,
+// the pike is all jaw, the sturgeon wears armour, the leviathan wears a crown.
+// depth = body height / length, snout = how far the nose pushes past the body,
+// tail: fork | round | shark | ribbon, jaw: a toothed beak, whiskers, crown, plates.
+const FISH_SHAPES = {
+  minnow:    { depth: 0.34, snout: 0.00, tail: 'fork' },
+  perch:     { depth: 0.48, snout: 0.00, tail: 'fork', spiny: true },
+  carp:      { depth: 0.52, snout: 0.02, tail: 'round', barbels: true },
+  trout:     { depth: 0.40, snout: 0.03, tail: 'fork' },
+  darter:    { depth: 0.30, snout: 0.05, tail: 'fork', spiny: true },
+  koi:       { depth: 0.50, snout: 0.02, tail: 'round', barbels: true, flowing: true },
+  eel:       { depth: 0.22, snout: 0.04, tail: 'ribbon' },
+  catfish:   { depth: 0.44, snout: 0.06, tail: 'round', whiskers: true, lantern: true },
+  sturgeon:  { depth: 0.36, snout: 0.14, tail: 'shark', plates: true },
+  pike:      { depth: 0.32, snout: 0.16, tail: 'fork', jaw: true },
+  gar:       { depth: 0.28, snout: 0.20, tail: 'round', jaw: true },
+  leviathan: { depth: 0.46, snout: 0.04, tail: 'round', crown: true, flowing: true },
+};
+
+// The hero fish drawing: species silhouette, belly, fins, pattern, eye. dir=1 faces right.
 export function drawFish(ctx, species, x, y, len, dir = 1, wiggle = 0, tilt = 0) {
+  const shape = FISH_SHAPES[species.id] || { depth: 0.42, snout: 0, tail: 'fork' };
   ctx.save();
   ctx.translate(x, y); ctx.rotate(tilt); ctx.scale(dir, 1);
-  const hgt = len * 0.42;
+  const hgt = len * shape.depth;
+  const nose = len * (0.52 + shape.snout);
   const tailSwing = Math.sin(wiggle) * len * 0.1;
+  const sway = Math.sin(wiggle * 0.9) * len * 0.02;
 
-  if (species.pattern === 'glow') {
-    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, len * 0.85);
-    glow.addColorStop(0, 'rgba(255,236,170,0.5)');
+  if (species.pattern === 'glow' || shape.crown) {
+    const glowA = (shape.crown ? 0.5 : 0.45) * Math.min(1, len / 170);
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, len * 0.9);
+    glow.addColorStop(0, shape.crown ? `rgba(255,217,77,${glowA})` : `rgba(255,236,170,${glowA})`);
     glow.addColorStop(1, 'rgba(255,236,170,0)');
     ctx.fillStyle = glow;
-    ctx.fillRect(-len, -len * 0.7, len * 2, len * 1.4);
+    ctx.fillRect(-len, -len * 0.75, len * 2.1, len * 1.5);
   }
 
-  // Tail fin.
+  // Tail fin, shaped per species.
   ctx.fillStyle = species.fin;
   ctx.beginPath();
-  ctx.moveTo(-len * 0.42, 0);
-  ctx.quadraticCurveTo(-len * 0.72, -hgt * 0.62 + tailSwing, -len * 0.78, -hgt * 0.55 + tailSwing);
-  ctx.quadraticCurveTo(-len * 0.62, 0, -len * 0.78, hgt * 0.55 + tailSwing);
-  ctx.quadraticCurveTo(-len * 0.72, hgt * 0.62 + tailSwing, -len * 0.42, 0);
-  ctx.fill();
-  // Dorsal fin.
+  if (shape.tail === 'ribbon') {
+    ctx.moveTo(-len * 0.4, -hgt * 0.3);
+    ctx.quadraticCurveTo(-len * 0.75, -hgt * 0.5 + tailSwing, -len * 0.92, tailSwing * 1.4);
+    ctx.quadraticCurveTo(-len * 0.75, hgt * 0.5 + tailSwing, -len * 0.4, hgt * 0.3);
+  } else if (shape.tail === 'shark') {
+    ctx.moveTo(-len * 0.42, 0);
+    ctx.quadraticCurveTo(-len * 0.66, -hgt * 0.95 + tailSwing, -len * 0.8, -hgt * 1.05 + tailSwing);
+    ctx.quadraticCurveTo(-len * 0.6, -hgt * 0.15, -len * 0.62, hgt * 0.4 + tailSwing);
+    ctx.quadraticCurveTo(-len * 0.52, hgt * 0.2, -len * 0.42, 0);
+  } else if (shape.tail === 'round') {
+    const flow = shape.flowing ? 1.14 : 1;
+    ctx.moveTo(-len * 0.42, 0);
+    ctx.quadraticCurveTo(-len * 0.78 * flow, -hgt * 0.66 + tailSwing, -len * 0.82 * flow, tailSwing);
+    ctx.quadraticCurveTo(-len * 0.78 * flow, hgt * 0.66 + tailSwing, -len * 0.42, 0);
+  } else {
+    ctx.moveTo(-len * 0.42, 0);
+    ctx.quadraticCurveTo(-len * 0.72, -hgt * 0.68 + tailSwing, -len * 0.8, -hgt * 0.62 + tailSwing);
+    ctx.quadraticCurveTo(-len * 0.62, 0, -len * 0.8, hgt * 0.62 + tailSwing);
+    ctx.quadraticCurveTo(-len * 0.72, hgt * 0.68 + tailSwing, -len * 0.42, 0);
+  }
+  ctx.closePath(); ctx.fill();
+
+  // Dorsal fin: spiny sail, crown spikes, or a smooth sweep.
   ctx.beginPath();
-  ctx.moveTo(-len * 0.18, -hgt * 0.42);
-  ctx.quadraticCurveTo(len * 0.05, -hgt * 0.95, len * 0.26, -hgt * 0.4);
-  ctx.quadraticCurveTo(len * 0.02, -hgt * 0.3, -len * 0.18, -hgt * 0.42);
+  if (shape.crown) {
+    for (let i = 0; i < 5; i++) {
+      const fx = -len * 0.24 + i * len * 0.13;
+      const fy = -hgt * (0.44 + Math.sin(i / 4 * Math.PI) * 0.2);
+      ctx.moveTo(fx, fy + hgt * 0.12);
+      ctx.lineTo(fx + len * 0.045, fy - len * (0.07 + Math.sin(i / 4 * Math.PI) * 0.075));
+      ctx.lineTo(fx + len * 0.1, fy + hgt * 0.1);
+    }
+  } else if (shape.spiny) {
+    ctx.moveTo(-len * 0.22, -hgt * 0.4);
+    for (let i = 0; i < 6; i++) {
+      const fx = -len * 0.22 + i * len * 0.085;
+      ctx.lineTo(fx + len * 0.04, -hgt * (0.86 - i * 0.07));
+      ctx.lineTo(fx + len * 0.085, -hgt * 0.44);
+    }
+    ctx.closePath();
+  } else if (shape.tail !== 'ribbon') {
+    ctx.moveTo(-len * 0.18, -hgt * 0.42);
+    ctx.quadraticCurveTo(len * 0.05, -hgt * 0.98, len * 0.26, -hgt * 0.4);
+    ctx.quadraticCurveTo(len * 0.02, -hgt * 0.3, -len * 0.18, -hgt * 0.42);
+  }
   ctx.fill();
 
-  // Body.
+  // Body with a glossy back-to-belly gradient and a rim of light along the spine.
   const bodyGrad = ctx.createLinearGradient(0, -hgt / 2, 0, hgt / 2);
   bodyGrad.addColorStop(0, species.body);
-  bodyGrad.addColorStop(0.55, species.body);
+  bodyGrad.addColorStop(0.5, species.body);
+  bodyGrad.addColorStop(0.82, species.belly);
   bodyGrad.addColorStop(1, species.belly);
   ctx.fillStyle = bodyGrad;
   ctx.beginPath();
-  ctx.moveTo(-len * 0.46, 0);
-  ctx.quadraticCurveTo(-len * 0.12, -hgt * 0.58, len * 0.3, -hgt * 0.34);
-  ctx.quadraticCurveTo(len * 0.52, -hgt * 0.12, len * 0.52, 0);
-  ctx.quadraticCurveTo(len * 0.52, hgt * 0.12, len * 0.3, hgt * 0.34);
-  ctx.quadraticCurveTo(-len * 0.12, hgt * 0.58, -len * 0.46, 0);
+  ctx.moveTo(-len * 0.46, sway);
+  ctx.quadraticCurveTo(-len * 0.12, -hgt * 0.6 + sway, len * 0.3, -hgt * 0.36);
+  ctx.quadraticCurveTo(nose, -hgt * 0.14, nose, 0);
+  ctx.quadraticCurveTo(nose, hgt * 0.14, len * 0.3, hgt * 0.36);
+  ctx.quadraticCurveTo(-len * 0.12, hgt * 0.6 + sway, -len * 0.46, sway);
   ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = Math.max(1, len * 0.012);
+  ctx.beginPath();
+  ctx.moveTo(-len * 0.4, -hgt * 0.16 + sway);
+  ctx.quadraticCurveTo(-len * 0.1, -hgt * 0.52 + sway, len * 0.32, -hgt * 0.3);
+  ctx.stroke();
 
-  // Pattern, clipped to the body.
+  // Pattern, clipped to the body outline (re-traced: the spine highlight took the path).
   ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(-len * 0.46, sway);
+  ctx.quadraticCurveTo(-len * 0.12, -hgt * 0.6 + sway, len * 0.3, -hgt * 0.36);
+  ctx.quadraticCurveTo(nose, -hgt * 0.14, nose, 0);
+  ctx.quadraticCurveTo(nose, hgt * 0.14, len * 0.3, hgt * 0.36);
+  ctx.quadraticCurveTo(-len * 0.12, hgt * 0.6 + sway, -len * 0.46, sway);
   ctx.clip();
+  // Scale sheen: two soft diagonal bands of light across the flank.
+  ctx.fillStyle = 'rgba(255,255,255,0.13)';
+  ctx.save(); ctx.rotate(-0.5);
+  ctx.fillRect(-len * 0.3, -hgt, len * 0.16, hgt * 2);
+  ctx.fillRect(len * 0.02, -hgt, len * 0.07, hgt * 2);
+  ctx.restore();
   ctx.fillStyle = species.fin;
   ctx.globalAlpha = 0.55;
   if (species.pattern === 'bands' || species.pattern === 'stripes') {
@@ -583,21 +683,180 @@ export function drawFish(ctx, species, x, y, len, dir = 1, wiggle = 0, tilt = 0)
   }
   ctx.restore();
 
+  // Armour plates along the sturgeon's flank.
+  if (shape.plates) {
+    ctx.fillStyle = 'rgba(230,240,245,0.75)';
+    for (let i = 0; i < 7; i++) {
+      const px = -len * 0.36 + i * len * 0.11;
+      ctx.beginPath();
+      ctx.moveTo(px, -hgt * 0.34); ctx.lineTo(px + len * 0.045, -hgt * 0.12); ctx.lineTo(px - len * 0.01, -hgt * 0.1);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+
   // Gill curve, pectoral fin, eye, mouth.
   ctx.strokeStyle = 'rgba(20,34,40,0.35)'; ctx.lineWidth = Math.max(1.4, len * 0.016);
   ctx.beginPath(); ctx.arc(len * 0.3, 0, hgt * 0.36, -1.1, 1.1); ctx.stroke();
   ctx.fillStyle = species.fin; ctx.globalAlpha = 0.9;
   ctx.beginPath();
   ctx.moveTo(len * 0.14, hgt * 0.14);
-  ctx.quadraticCurveTo(-len * 0.04, hgt * 0.52 + tailSwing * 0.4, len * 0.2, hgt * 0.42);
+  ctx.quadraticCurveTo(-len * 0.06, hgt * (shape.flowing ? 0.85 : 0.55) + tailSwing * 0.4, len * 0.2, hgt * 0.42);
   ctx.closePath(); ctx.fill();
   ctx.globalAlpha = 1;
+  const eyeX = len * 0.38 + shape.snout * len * 0.35;
   ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.arc(len * 0.38, -hgt * 0.13, Math.max(2.6, len * 0.045), 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(eyeX, -hgt * 0.14, Math.max(2.6, len * 0.048), 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#16232b';
-  ctx.beginPath(); ctx.arc(len * 0.395, -hgt * 0.13, Math.max(1.5, len * 0.026), 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(20,34,40,0.55)'; ctx.lineWidth = Math.max(1.3, len * 0.014);
-  ctx.beginPath(); ctx.arc(len * 0.5, hgt * 0.05, len * 0.045, 0.4, 2.4); ctx.stroke();
+  ctx.beginPath(); ctx.arc(eyeX + len * 0.014, -hgt * 0.14, Math.max(1.5, len * 0.028), 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(eyeX + len * 0.026, -hgt * 0.2, Math.max(0.8, len * 0.011), 0, Math.PI * 2); ctx.fill();
+
+  // Faces that tell the species: toothed jaw, whiskers, barbels, a harbour lantern.
+  if (shape.jaw) {
+    ctx.strokeStyle = 'rgba(20,34,40,0.7)'; ctx.lineWidth = Math.max(1.4, len * 0.015);
+    ctx.beginPath(); ctx.moveTo(len * 0.34, hgt * 0.1); ctx.lineTo(nose - len * 0.01, hgt * 0.03); ctx.stroke();
+    ctx.fillStyle = '#fff8e8';
+    for (let i = 0; i < 5; i++) {
+      const tx = len * 0.4 + i * (nose - len * 0.44) / 5;
+      ctx.beginPath();
+      ctx.moveTo(tx, hgt * 0.085); ctx.lineTo(tx + len * 0.016, hgt * 0.085); ctx.lineTo(tx + len * 0.008, hgt * 0.2);
+      ctx.closePath(); ctx.fill();
+    }
+  } else {
+    ctx.strokeStyle = 'rgba(20,34,40,0.55)'; ctx.lineWidth = Math.max(1.3, len * 0.014);
+    ctx.beginPath(); ctx.arc(nose - len * 0.02, hgt * 0.05, len * 0.045, 0.4, 2.4); ctx.stroke();
+  }
+  if (shape.whiskers || shape.barbels) {
+    const reach = shape.whiskers ? 0.3 : 0.13;
+    ctx.strokeStyle = 'rgba(240,244,240,0.85)'; ctx.lineWidth = Math.max(1.2, len * 0.013); ctx.lineCap = 'round';
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(nose - len * 0.04, hgt * 0.08 * s);
+      ctx.quadraticCurveTo(nose + len * reach * 0.6, hgt * 0.3 * s + tailSwing * 0.3, nose + len * reach, hgt * 0.52 * s + tailSwing * 0.5);
+      ctx.stroke();
+    }
+  }
+  if (shape.lantern) {
+    const lx = nose + len * 0.1, ly = -hgt * 0.72 + Math.sin(wiggle * 0.7) * len * 0.02;
+    ctx.strokeStyle = 'rgba(240,244,240,0.8)'; ctx.lineWidth = Math.max(1.2, len * 0.012);
+    ctx.beginPath(); ctx.moveTo(len * 0.4, -hgt * 0.4); ctx.quadraticCurveTo(len * 0.56, -hgt * 0.85, lx, ly); ctx.stroke();
+    const lamp = ctx.createRadialGradient(lx, ly, 1, lx, ly, len * 0.22);
+    lamp.addColorStop(0, 'rgba(255,240,180,0.95)');
+    lamp.addColorStop(1, 'rgba(255,240,180,0)');
+    ctx.fillStyle = lamp;
+    ctx.fillRect(lx - len * 0.22, ly - len * 0.22, len * 0.44, len * 0.44);
+    ctx.fillStyle = '#fff3b0';
+    ctx.beginPath(); ctx.arc(lx, ly, Math.max(2.4, len * 0.035), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// Undiscovered species in the ledger: a dark silhouette with a question in its eye.
+export function drawSilhouetteFish(ctx, species, x, y, len) {
+  const ghost = { ...species, body: '#22333e', belly: '#2c424f', fin: '#1a2831', pattern: 'plain' };
+  ctx.save();
+  ctx.globalAlpha = 0.92;
+  drawFish(ctx, ghost, x, y, len, 1, 0);
+  ctx.restore();
+}
+
+// Foreground framing: out-of-focus reeds and grass along the bottom corners,
+// so the lake has depth in front of the pier as well as behind it.
+export function drawForeground(ctx, time, dayT) {
+  const dark = dayT > 0.82 || dayT < 0.08;
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const [baseX, spread, count] of [[-10, 190, 15], [W + 10, -210, 15]]) {
+    for (let i = 0; i < count; i++) {
+      const seed = makeRng(i * 37 + (baseX < 0 ? 5 : 91))();
+      const x = baseX + spread * seed;
+      const hgt = 90 + seed * 130;
+      const sway = Math.sin(time * 1.1 + i * 1.7) * 7;
+      ctx.strokeStyle = dark ? 'rgba(10,26,24,0.92)' : 'rgba(22,58,48,0.88)';
+      ctx.lineWidth = 5 + seed * 4;
+      ctx.beginPath();
+      ctx.moveTo(x, H + 6);
+      ctx.quadraticCurveTo(x + sway * 0.4, H - hgt * 0.6, x + sway + (baseX < 0 ? 14 : -14), H - hgt);
+      ctx.stroke();
+      if (seed > 0.55) {
+        ctx.fillStyle = dark ? 'rgba(16,30,26,0.95)' : 'rgba(96,66,38,0.95)';
+        ctx.beginPath();
+        ctx.ellipse(x + sway + (baseX < 0 ? 14 : -14), H - hgt - 8, 5, 15, sway * 0.02, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// Fireflies over the water at dawn and dusk — the lake's own small lanterns.
+export function drawFireflies(ctx, time, dayT) {
+  const strength = Math.max(0, 1 - Math.abs(dayT - 0.92) / 0.22, 1 - Math.abs(dayT - 0.04) / 0.14);
+  if (strength <= 0.02) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 26; i++) {
+    const fx = 380 + ((i * 173 + Math.sin(time * 0.4 + i * 2.3) * 60 + 900) % 860);
+    const fy = WATER_Y - 30 - ((i * 61) % 120) + Math.sin(time * 1.3 + i * 1.9) * 12;
+    const pulse = 0.35 + 0.65 * Math.max(0, Math.sin(time * 2.2 + i * 2.7));
+    const glow = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, 11);
+    glow.addColorStop(0, `rgba(255,240,160,${0.8 * pulse * strength})`);
+    glow.addColorStop(1, 'rgba(255,240,160,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(fx - 11, fy - 11, 22, 22);
+  }
+  ctx.restore();
+}
+
+// A soft vignette and warm grade: the frame feels like a photograph of golden hour.
+export function drawVignette(ctx, dayT) {
+  const v = ctx.createRadialGradient(W / 2, H / 2 - 30, H * 0.42, W / 2, H / 2, H * 0.95);
+  v.addColorStop(0, 'rgba(0,0,0,0)');
+  v.addColorStop(1, 'rgba(4,16,24,0.38)');
+  ctx.fillStyle = v;
+  ctx.fillRect(0, 0, W, H);
+  if (dayT > 0.72 || dayT < 0.14) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.fillStyle = 'rgba(255,166,88,0.16)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+}
+
+// Mini spot glyphs for the spot tabs: reeds, a lantern buoy, fog over rocks.
+export function drawSpotIcon(ctx, spotId, x, y, time = 0) {
+  ctx.save(); ctx.translate(x, y); ctx.lineCap = 'round';
+  if (spotId === 'shallows') {
+    ctx.strokeStyle = '#8fd18b'; ctx.lineWidth = 2.6;
+    for (const dx of [-7, 0, 7]) {
+      ctx.beginPath(); ctx.moveTo(dx, 9);
+      ctx.quadraticCurveTo(dx + Math.sin(time * 1.6 + dx) * 2, -2, dx + 2, -10);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#6d4c2f';
+    ctx.beginPath(); ctx.ellipse(2, -12, 2.6, 5.5, 0.2, 0, Math.PI * 2); ctx.fill();
+  } else if (spotId === 'deep') {
+    const glow = ctx.createRadialGradient(0, -2, 1, 0, -2, 15);
+    glow.addColorStop(0, 'rgba(255,224,150,0.9)');
+    glow.addColorStop(1, 'rgba(255,224,150,0)');
+    ctx.fillStyle = glow; ctx.fillRect(-15, -17, 30, 30);
+    ctx.fillStyle = '#2c3e4a'; ctx.fillRect(-5, -10, 10, 14);
+    ctx.fillStyle = '#ffe0a0'; ctx.fillRect(-3, -8, 6, 10);
+    ctx.strokeStyle = 'rgba(180,225,240,0.8)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(0, 8, 11, 3, 0, 0, Math.PI * 2); ctx.stroke();
+  } else {
+    ctx.fillStyle = '#8fa8b8';
+    ctx.beginPath(); ctx.ellipse(0, 8, 12, 6, 0, Math.PI, 0); ctx.fill();
+    ctx.strokeStyle = 'rgba(235,245,248,0.9)'; ctx.lineWidth = 2.6;
+    for (const dy of [-8, -2]) {
+      ctx.beginPath();
+      ctx.moveTo(-12, dy);
+      ctx.quadraticCurveTo(-4, dy - 4, 2, dy);
+      ctx.quadraticCurveTo(8, dy + 3, 13, dy - 1);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 

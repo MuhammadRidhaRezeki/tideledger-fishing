@@ -15,11 +15,14 @@ instant it dips (a perfect strike pays +15%), then work the reel — hold to win
 off when the fish surges or the line snaps, steer A/D against its sideways runs, and don't
 let it go slack. Three spots (Reed Shallows, Lantern Deep, Misty Cove), three baits (Garden
 Worm, Shrimp Skewer, Firefly Jar), daily weather and a daily quest all change what bites.
-Twelve original species live in the lake, from the Pebble Minnow to The Gilded Leviathan;
-catch streaks multiply what a fish is worth. Every catch is written into your ledger with
-its weight and best-of record. Sell the creel at the market, buy a better rod, line, lure
-and creel, and close the day's ledger at dusk — then sleep and fish the next day.
-Progress saves in the browser.
+Twelve original species live in the lake, from the Pebble Minnow to The Gilded Leviathan —
+each with its own silhouette: the ribbon eel, the whiskered lantern catfish, the armoured
+starback sturgeon, the crowned leviathan. Catch streaks multiply what a fish is worth, and
+every catch earns angler XP toward the next level (and its coin purse). Every catch is
+written into your ledger with its weight and best-of record; undiscovered species wait as
+silhouettes. Sell the creel at the market, buy a better rod, line, lure and creel, and
+close the day's ledger at dusk — then sleep and fish the next day. Progress saves in the
+browser.
 
 ## Play
 
@@ -40,7 +43,7 @@ node serve.ts        # http://localhost:8080
 - `game/` — the static game (`index.html`, `style.css`, `src/` ES modules: `data.js` species & gear, `world.js` spots/baits/weather/quests, `art.js` all drawing, `audio.js` synthesised sound, `main.js` game flow)
 - `main.ts` — hand-in program: copies `game/` + `screenshots/` to `/output` and writes `dossier.json`
 - `vendor/makefun-game.ts` — the competition kit's dossier library, unchanged
-- `screenshots/` — real renders of the game (staged via `?shot=cast|hook|catch|shop`)
+- `screenshots/` — real renders of the game (staged via `?shot=fight|bite|catch|shop`)
 - `serve.ts` — a tiny local static server for playing during development
 
 MIT licensed. Original idea, art, sounds and names.
